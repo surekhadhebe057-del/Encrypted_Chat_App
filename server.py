@@ -1,24 +1,24 @@
 import socket
 import threading
-import logging
+from datetime import datetime
 
 HOST = "127.0.0.1"
 PORT = 5000
 
-clients = set()
+clients = []
 lock = threading.Lock()
 
-# Save server activity
-logging.basicConfig(
-    filename="server.log",
-    level=logging.INFO,
-    format="%(asctime)s - %(message)s"
-)
+
+def save_chat_log(data):
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with open("chat_logs.txt", "a") as file:
+        file.write(
+            f"{timestamp} | {data.decode('ascii')}\n"
+        )
 
 
 def broadcast(message, sender):
-    """Send encrypted message to all clients except sender."""
-
     with lock:
         recipients = [
             client for client in clients
@@ -27,58 +27,57 @@ def broadcast(message, sender):
 
     for client in recipients:
         try:
-            client.sendall(message)
+            client.sendall(message + b"\n")
         except OSError:
-            print("A client disconnected.")
-
-            with lock:
-                clients.discard(client)
-
-            client.close()
+            remove_client(client)
 
 
-def handle_client(conn, addr):
-    """Handle each connected client."""
-
-    print(f"Client connected: {addr}")
-
+def remove_client(client):
     with lock:
-        clients.add(conn)
+        if client in clients:
+            clients.remove(client)
 
-    reader = conn.makefile("rb")
+    try:
+        client.close()
+    except OSError:
+        pass
+
+
+def handle_client(client, address):
+    print(f"Client connected: {address}")
+
+    buffer = b""
 
     try:
         while True:
-            data = reader.readline()
+            data = client.recv(4096)
 
             if not data:
                 break
 
-            print("Encrypted message received from:", addr)
+            buffer += data
 
-            logging.info(
-                "Encrypted message received from %s",
-                addr
-            )
+            while b"\n" in buffer:
+                message, buffer = buffer.split(b"\n", 1)
 
-            # Forward to other clients only
-            broadcast(data, conn)
+                if not message:
+                    continue
+
+                save_chat_log(message)
+
+                print("Encrypted message saved in chat log.")
+
+                broadcast(message, client)
 
     except OSError as error:
-        print("Connection error:", error)
+        print("Client error:", error)
 
     finally:
-        with lock:
-            clients.discard(conn)
-
-        reader.close()
-        conn.close()
-
-        print(f"Client disconnected: {addr}")
+        remove_client(client)
+        print(f"Client disconnected: {address}")
 
 
 def start_server():
-
     server = socket.socket(
         socket.AF_INET,
         socket.SOCK_STREAM
@@ -91,22 +90,22 @@ def start_server():
     )
 
     server.bind((HOST, PORT))
-    server.listen()
+    server.listen(5)
 
-    print("================================")
-    print(" ENCRYPTED CHAT SERVER STARTED")
-    print("================================")
-    print(f"Host: {HOST}")
-    print(f"Port: {PORT}")
+    print("Encrypted Chat Server Started!")
     print("Waiting for clients...")
+    print("Port:", PORT)
 
     try:
         while True:
-            conn, addr = server.accept()
+            client, address = server.accept()
+
+            with lock:
+                clients.append(client)
 
             thread = threading.Thread(
                 target=handle_client,
-                args=(conn, addr),
+                args=(client, address),
                 daemon=True
             )
 
@@ -116,6 +115,13 @@ def start_server():
         print("\nServer stopped.")
 
     finally:
+        with lock:
+            connected = clients.copy()
+            clients.clear()
+
+        for client in connected:
+            client.close()
+
         server.close()
 
 
